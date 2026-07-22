@@ -1,0 +1,510 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Dino Run 3D</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      min-height: 100vh;
+      display: grid;
+      place-items: center;
+      background:
+        radial-gradient(ellipse at 50% 0%, #5a8fc4 0%, transparent 55%),
+        linear-gradient(180deg, #2a4a6e 0%, #1a2838 45%, #0f1419 100%);
+      font-family: "Segoe UI", system-ui, sans-serif;
+      color: #e8eef4;
+      user-select: none;
+    }
+
+    .wrap {
+      width: min(960px, 100vw);
+      padding: 1rem;
+      perspective: 900px;
+    }
+
+    h1 {
+      font-size: 1.25rem;
+      font-weight: 700;
+      letter-spacing: 0.12em;
+      margin-bottom: 0.9rem;
+      text-align: center;
+      text-shadow: 0 2px 0 #0a1018, 0 8px 24px rgba(0, 0, 0, 0.45);
+    }
+
+    .stage {
+      transform: rotateX(8deg);
+      transform-style: preserve-3d;
+      filter: drop-shadow(0 28px 40px rgba(0, 0, 0, 0.55));
+    }
+
+    canvas {
+      display: block;
+      width: 100%;
+      height: auto;
+      border-radius: 4px;
+      cursor: pointer;
+      background: #87b8e0;
+    }
+
+    .hint {
+      margin-top: 1rem;
+      text-align: center;
+      font-size: 0.9rem;
+      opacity: 0.75;
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>DINO RUN 3D</h1>
+    <div class="stage">
+      <canvas id="game" width="800" height="280" aria-label="Gioco del dinosauro 3D"></canvas>
+    </div>
+    <p class="hint">Spazio / freccia su / tap per saltare · R per ricominciare</p>
+  </div>
+
+  <script>
+    const canvas = document.getElementById("game");
+    const ctx = canvas.getContext("2d");
+
+    const GROUND_Y = 210;
+    const GRAVITY = 0.65;
+    const JUMP_FORCE = -12.5;
+    const BASE_SPEED = 6;
+    const DEPTH = 14;
+
+    let dino, cacti, clouds, poops, score, highScore, speed, frame, running, gameOver;
+    let poopTimer, nextPoopIn, groundScroll;
+
+    function shade(hex, amount) {
+      const n = parseInt(hex.slice(1), 16);
+      let r = (n >> 16) + amount;
+      let g = ((n >> 8) & 0xff) + amount;
+      let b = (n & 0xff) + amount;
+      r = Math.max(0, Math.min(255, r));
+      g = Math.max(0, Math.min(255, g));
+      b = Math.max(0, Math.min(255, b));
+      return `rgb(${r},${g},${b})`;
+    }
+
+    /** Blocco 3D: fronte + lato destro + cima (y = bordo superiore) */
+    function drawBox3D(x, y, w, h, d, color) {
+      const top = shade(color, 38);
+      const side = shade(color, -45);
+      const front = color;
+
+      // top face
+      ctx.fillStyle = top;
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+      ctx.lineTo(x + d, y - d * 0.55);
+      ctx.lineTo(x + w + d, y - d * 0.55);
+      ctx.lineTo(x + w, y);
+      ctx.closePath();
+      ctx.fill();
+
+      // right face
+      ctx.fillStyle = side;
+      ctx.beginPath();
+      ctx.moveTo(x + w, y);
+      ctx.lineTo(x + w + d, y - d * 0.55);
+      ctx.lineTo(x + w + d, y + h - d * 0.55);
+      ctx.lineTo(x + w, y + h);
+      ctx.closePath();
+      ctx.fill();
+
+      // front face
+      ctx.fillStyle = front;
+      ctx.fillRect(x, y, w, h);
+    }
+
+    function drawShadow(x, y, w, d) {
+      ctx.fillStyle = "rgba(20, 30, 40, 0.28)";
+      ctx.beginPath();
+      ctx.ellipse(x + w / 2 + d * 0.35, y + 2, w * 0.55 + d * 0.2, 5 + d * 0.15, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    function reset() {
+      dino = {
+        x: 60,
+        y: GROUND_Y,
+        w: 44,
+        h: 48,
+        vy: 0,
+        grounded: true,
+        duck: false,
+        pooping: false,
+      };
+      cacti = [];
+      poops = [];
+      clouds = [
+        { x: 200, y: 48, s: 0.4 },
+        { x: 480, y: 70, s: 0.3 },
+        { x: 720, y: 42, s: 0.5 },
+      ];
+      score = 0;
+      speed = BASE_SPEED;
+      frame = 0;
+      running = false;
+      gameOver = false;
+      poopTimer = 0;
+      nextPoopIn = 180 + Math.floor(Math.random() * 200);
+      groundScroll = 0;
+      highScore = Number(localStorage.getItem("dinoHigh") || 0);
+    }
+
+    function pathIsClear() {
+      return cacti.every((c) => c.x > dino.x + 160 || c.x + c.w < dino.x - 20);
+    }
+
+    function spawnCactus() {
+      const tall = Math.random() > 0.55;
+      const cluster = Math.random() > 0.7 ? 2 : 1;
+      let x = canvas.width + 20;
+      for (let i = 0; i < cluster; i++) {
+        const h = tall ? 48 + Math.floor(Math.random() * 12) : 32 + Math.floor(Math.random() * 8);
+        const w = tall ? 18 : 14;
+        cacti.push({ x: x + i * (w + 6), y: GROUND_Y, w, h });
+      }
+    }
+
+    function jump() {
+      if (gameOver) {
+        reset();
+        running = true;
+        return;
+      }
+      if (!running) {
+        running = true;
+      }
+      if (dino.pooping) return;
+      if (dino.grounded) {
+        dino.vy = JUMP_FORCE;
+        dino.grounded = false;
+      }
+    }
+
+    function startPoop() {
+      dino.pooping = true;
+      poopTimer = 42;
+    }
+
+    function update() {
+      if (!running || gameOver) return;
+
+      frame++;
+      score += 0.15;
+      speed = BASE_SPEED + Math.min(8, score / 100);
+
+      if (!dino.pooping && dino.grounded) {
+        nextPoopIn--;
+        if (nextPoopIn <= 0 && pathIsClear()) {
+          startPoop();
+        } else if (nextPoopIn <= 0) {
+          nextPoopIn = 20;
+        }
+      }
+
+      if (dino.pooping) {
+        poopTimer--;
+        if (poopTimer === 22) {
+          poops.push({
+            x: dino.x + 4,
+            y: GROUND_Y - 2,
+            w: 10,
+            h: 7,
+          });
+        }
+        if (poopTimer <= 0) {
+          dino.pooping = false;
+          nextPoopIn = 220 + Math.floor(Math.random() * 280);
+        }
+      }
+
+      const scroll = dino.pooping ? 0 : speed;
+
+      if (!dino.pooping) {
+        dino.vy += GRAVITY;
+        dino.y += dino.vy;
+        if (dino.y >= GROUND_Y) {
+          dino.y = GROUND_Y;
+          dino.vy = 0;
+          dino.grounded = true;
+        }
+      }
+
+      if (!dino.pooping && (frame % 90 === 0 || (frame > 60 && Math.random() < 0.012))) {
+        const last = cacti[cacti.length - 1];
+        if (!last || last.x < canvas.width - 220) spawnCactus();
+      }
+
+      groundScroll += scroll;
+      for (const c of cacti) c.x -= scroll;
+      cacti = cacti.filter((c) => c.x + c.w > -10);
+
+      for (const p of poops) p.x -= scroll;
+      poops = poops.filter((p) => p.x + p.w > -10);
+
+      for (const cloud of clouds) {
+        cloud.x -= cloud.s * (dino.pooping ? 0.2 : 1);
+        if (cloud.x < -60) {
+          cloud.x = canvas.width + Math.random() * 200;
+          cloud.y = 30 + Math.random() * 55;
+        }
+      }
+
+      const pad = 8;
+      const dx = dino.x + pad;
+      const dy = dino.y - dino.h + pad;
+      const dw = dino.w - pad * 2;
+      const dh = dino.h - pad * 2;
+
+      for (const c of cacti) {
+        const cx = c.x + 4;
+        const cy = c.y - c.h + 4;
+        const cw = c.w - 8;
+        const ch = c.h - 6;
+        if (dx < cx + cw && dx + dw > cx && dy < cy + ch && dy + dh > cy) {
+          gameOver = true;
+          running = false;
+          dino.pooping = false;
+          const finalScore = Math.floor(score);
+          if (finalScore > highScore) {
+            highScore = finalScore;
+            localStorage.setItem("dinoHigh", String(highScore));
+          }
+        }
+      }
+    }
+
+    function drawSky() {
+      const g = ctx.createLinearGradient(0, 0, 0, GROUND_Y);
+      g.addColorStop(0, "#6ba3d4");
+      g.addColorStop(0.55, "#9ec6e8");
+      g.addColorStop(1, "#c8dff0");
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, canvas.width, GROUND_Y);
+
+      // distant hills (parallax depth)
+      ctx.fillStyle = "#7aa0b8";
+      ctx.beginPath();
+      ctx.moveTo(0, GROUND_Y);
+      for (let i = 0; i <= 8; i++) {
+        const hx = i * 110 - (groundScroll * 0.08) % 110;
+        ctx.quadraticCurveTo(hx + 40, GROUND_Y - 28 - (i % 3) * 10, hx + 110, GROUND_Y);
+      }
+      ctx.lineTo(canvas.width, GROUND_Y);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.fillStyle = "#8fb0c4";
+      ctx.beginPath();
+      ctx.moveTo(0, GROUND_Y);
+      for (let i = 0; i <= 10; i++) {
+        const hx = i * 90 - (groundScroll * 0.15) % 90;
+        ctx.quadraticCurveTo(hx + 30, GROUND_Y - 16 - (i % 2) * 8, hx + 90, GROUND_Y);
+      }
+      ctx.lineTo(canvas.width, GROUND_Y);
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    function drawPoop(p) {
+      drawShadow(p.x, GROUND_Y, p.w, 6);
+      drawBox3D(p.x + 1, p.y - p.h, p.w - 2, p.h, 6, "#6b3a1f");
+      drawBox3D(p.x + 3, p.y - p.h - 4, 5, 4, 4, "#8b5a2b");
+    }
+
+    function drawDino() {
+      const squat = dino.pooping ? 6 : 0;
+      const x = dino.x;
+      const y = dino.y - dino.h + squat;
+      const d = DEPTH;
+      const green = "#2e8b57";
+      const air = Math.max(0, GROUND_Y - dino.y);
+
+      drawShadow(x + 8, GROUND_Y, dino.w - 10, d * (1 - Math.min(1, air / 80)));
+
+      // body
+      drawBox3D(x + 12, y + 14, 22, 26 - squat, d, green);
+      // head
+      drawBox3D(x + 26, y + 2, 18, 16, d, green);
+      // snout
+      drawBox3D(x + 40, y + 8, 6, 8, d - 2, shade(green, -15));
+      // eye
+      drawBox3D(x + 36, y + 6, 4, 4, 3, "#f5f5f5");
+      ctx.fillStyle = "#1a1a1a";
+      ctx.fillRect(x + 38, y + 7, 2, 2);
+      // arm
+      drawBox3D(x + 18, y + 22, 8, 4, d - 4, shade(green, -20));
+      // legs
+      if (dino.pooping) {
+        drawBox3D(x + 14, y + 40 - squat, 10, 8 + squat, d - 2, green);
+        drawBox3D(x + 26, y + 40 - squat, 10, 8 + squat, d - 2, green);
+      } else {
+        const leg = dino.grounded && running ? Math.floor(frame / 6) % 2 : 0;
+        if (leg === 0) {
+          drawBox3D(x + 14, y + 40, 8, 8, d - 2, green);
+          drawBox3D(x + 26, y + 40, 8, 6, d - 2, green);
+        } else {
+          drawBox3D(x + 14, y + 40, 8, 6, d - 2, green);
+          drawBox3D(x + 26, y + 40, 8, 8, d - 2, green);
+        }
+      }
+      // tail
+      drawBox3D(x + 2, y + 20, 12, 6, d - 2, shade(green, -10));
+      if (dino.pooping && poopTimer > 18 && poopTimer < 28) {
+        drawBox3D(x + 2, dino.y - 6, 6, 5, 5, "#6b3a1f");
+      }
+    }
+
+    function drawCactus(c) {
+      const x = c.x;
+      const y = c.y - c.h;
+      const d = DEPTH - 2;
+      const cactus = "#3d7a4a";
+
+      drawShadow(x, GROUND_Y, c.w, d);
+
+      // trunk
+      drawBox3D(x + c.w / 2 - 4, y, 8, c.h, d, cactus);
+      // left arm
+      drawBox3D(x, y + c.h * 0.35, 8, 4, d - 2, cactus);
+      drawBox3D(x, y + c.h * 0.35, 6, 10, d - 2, cactus);
+      // right arm
+      drawBox3D(x + c.w - 8, y + c.h * 0.25, 8, 4, d - 2, cactus);
+      drawBox3D(x + c.w - 6, y + c.h * 0.25, 6, 12, d - 2, cactus);
+    }
+
+    function drawCloud(cloud) {
+      const x = cloud.x;
+      const y = cloud.y;
+      const d = 10;
+      const white = "#f2f6fa";
+      drawBox3D(x, y + 8, 46, 10, d, white);
+      drawBox3D(x + 10, y, 26, 12, d, white);
+      drawBox3D(x + 28, y + 4, 16, 10, d - 2, shade(white, -8));
+    }
+
+    function drawGround() {
+      // 3D ground slab
+      const slabH = canvas.height - GROUND_Y;
+      const d = 22;
+
+      // top surface (runway)
+      const topGrad = ctx.createLinearGradient(0, GROUND_Y - d * 0.55, 0, GROUND_Y);
+      topGrad.addColorStop(0, "#c4a574");
+      topGrad.addColorStop(1, "#a8895a");
+      ctx.fillStyle = topGrad;
+      ctx.beginPath();
+      ctx.moveTo(0, GROUND_Y);
+      ctx.lineTo(d, GROUND_Y - d * 0.55);
+      ctx.lineTo(canvas.width + d, GROUND_Y - d * 0.55);
+      ctx.lineTo(canvas.width, GROUND_Y);
+      ctx.closePath();
+      ctx.fill();
+
+      // front face of terrain
+      const frontGrad = ctx.createLinearGradient(0, GROUND_Y, 0, canvas.height);
+      frontGrad.addColorStop(0, "#8b7355");
+      frontGrad.addColorStop(1, "#5c4a38");
+      ctx.fillStyle = frontGrad;
+      ctx.fillRect(0, GROUND_Y, canvas.width, slabH);
+
+      // right edge of slab
+      ctx.fillStyle = "#6e5a42";
+      ctx.beginPath();
+      ctx.moveTo(canvas.width, GROUND_Y);
+      ctx.lineTo(canvas.width + d, GROUND_Y - d * 0.55);
+      ctx.lineTo(canvas.width + d, canvas.height - d * 0.55);
+      ctx.lineTo(canvas.width, canvas.height);
+      ctx.closePath();
+      ctx.fill();
+
+      // track marks / texture
+      ctx.fillStyle = "rgba(70, 55, 35, 0.35)";
+      const offset = Math.floor(groundScroll % 28);
+      for (let i = -1; i < canvas.width / 28 + 2; i++) {
+        const gx = i * 28 - offset;
+        ctx.fillRect(gx, GROUND_Y + 8, 12, 3);
+        ctx.fillRect(gx + 16, GROUND_Y + 16, 8, 3);
+        ctx.fillRect(gx + 4, GROUND_Y + 28, 10, 2);
+      }
+
+      // horizon line highlight
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.25)";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(0, GROUND_Y);
+      ctx.lineTo(canvas.width, GROUND_Y);
+      ctx.stroke();
+    }
+
+    function drawUI() {
+      ctx.fillStyle = "#1a2838";
+      ctx.font = "bold 16px monospace";
+      ctx.textAlign = "right";
+      const s = String(Math.floor(score)).padStart(5, "0");
+      const hi = String(highScore).padStart(5, "0");
+      ctx.fillText(`HI ${hi}  ${s}`, canvas.width - 16, 28);
+
+      ctx.textAlign = "center";
+      if (!running && !gameOver) {
+        ctx.font = "bold 18px monospace";
+        ctx.fillStyle = "#1a2838";
+        ctx.fillText("Premi SPAZIO per iniziare", canvas.width / 2, 100);
+      }
+      if (gameOver) {
+        ctx.fillStyle = "rgba(26, 40, 56, 0.55)";
+        ctx.fillRect(canvas.width / 2 - 140, 58, 280, 62);
+        ctx.fillStyle = "#fff";
+        ctx.font = "bold 22px monospace";
+        ctx.fillText("GAME OVER", canvas.width / 2, 86);
+        ctx.font = "14px monospace";
+        ctx.fillText("Spazio o R per riprovare", canvas.width / 2, 110);
+      }
+    }
+
+    function draw() {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      drawSky();
+      clouds.forEach(drawCloud);
+      drawGround();
+      poops.forEach(drawPoop);
+      cacti.forEach(drawCactus);
+      drawDino();
+      drawUI();
+    }
+
+    function loop() {
+      update();
+      draw();
+      requestAnimationFrame(loop);
+    }
+
+    window.addEventListener("keydown", (e) => {
+      if (e.code === "Space" || e.code === "ArrowUp") {
+        e.preventDefault();
+        jump();
+      }
+      if (e.code === "KeyR") {
+        reset();
+        running = true;
+      }
+    });
+
+    canvas.addEventListener("pointerdown", jump);
+
+    reset();
+    loop();
+  </script>
+</body>
+</html>
